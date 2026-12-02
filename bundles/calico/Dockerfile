@@ -9,7 +9,7 @@ RUN curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/s
     mv kubectl /usr/local/bin/
 
 # renovate: datasource=github-releases depName=projectcalico/calico
-ARG CALICO_VERSION=v3.32.1
+ARG CALICO_VERSION=v3.33.1
 
 # Download the Calico manifests for the specified version
 RUN curl -L -o /tmp/v1_crd_projectcalico_org.yaml \
