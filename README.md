@@ -33,8 +33,16 @@ pre-releases only push the versioned image tag (see below).
 To promote a pre-release, create a full release for the tag without the suffix
 (e.g. `images/v1.4.0`) on the same commit. The images of the highest published
 pre-release of that version on that commit are retagged rather than rebuilt, so
-the published images are exactly the ones that were tested. Marking an existing
-pre-release as a full release fails and publishes nothing.
+the published images are exactly the ones that were tested. The pre-release's
+own publish run must have succeeded; if it is still running, the full release
+waits for it. Marking an existing pre-release as a full release fails and
+publishes nothing.
+
+Floating tags (see below) only move for the highest published full release in
+the namespace, so a backport release (e.g. `v1.2.5` after `v1.3.0`) only pushes
+its versioned tag. This is checked at the end of each run, just before the
+floating tag is pushed, so a release that is overtaken while it is publishing
+does not move it.
 
 Every image release must be a promoted pre-release: release and test
 `images/vX.Y.Z-rc.N` first, as a full image release with no pre-release on the
@@ -73,7 +81,7 @@ Each release of `images/vX.Y.Z` pushes the following tags to
 
 - `<distro-major-version>-k3s<k3s-version>-X.Y.Z` (always)
 - `<distro-major-version>-standard-amd64-generic-<kairos-init-version>-k3s<k3s-version>`
-  (full releases only; this tag moves to the latest release for that
+  (the highest full release only; this tag moves to the latest release for that
   combination)
 
 The `+` in k3s versions is replaced with `-` (e.g. `k3sv1.36.5-k3s1`).
@@ -101,8 +109,8 @@ Included bundles:
   [kairos-operator](https://github.com/kairos-io/kairos-operator)
 
 Each release of `bundles/<bundle>/vX.Y.Z` pushes
-`ghcr.io/ucl-arc-environments/<bundle>-bundle:X.Y.Z`, and also moves `latest`
-for full releases.
+`ghcr.io/ucl-arc-environments/<bundle>-bundle:X.Y.Z`, and also moves `latest` if
+it is the highest full release of that bundle.
 
 Bundles in this repo can be used as follows:
 
