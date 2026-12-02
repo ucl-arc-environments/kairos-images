@@ -17,8 +17,36 @@ start_marker="<!-- release-scope:start -->"
 end_marker="<!-- release-scope:end -->"
 
 # Compare against the previous full release, so that promoting a pre-release
-# (or tagging a further pre-release) is not treated as an empty release.
-if prev=$(git describe --tags --abbrev=0 --match "${glob}" --exclude "${glob}-*" "${tag}^" 2>/dev/null); then
+# (or tagging a further pre-release) is not treated as an empty release. Only
+# published releases count, not tags left behind by deleted releases.
+if [ -n "${ACT:-}" ]; then
+  # no GitHub API locally, so treat tags without a prerelease suffix as releases
+  releases=$(git tag --list "${glob}" | grep -v -- '-[^/]*$' || true)
+else
+  releases=$(gh release list --limit 1000 --exclude-drafts --exclude-pre-releases \
+    --json tagName --jq '.[].tagName')
+fi
+
+# The nearest release that is an ancestor of this tag, including one on the
+# same commit, so that re-releasing an unchanged commit is caught.
+prev=""
+prev_distance=""
+while read -r release; do
+  # shellcheck disable=SC2254 # match the tag glob
+  case "${release}" in
+    "${tag}" | "") continue ;;
+    ${glob}) ;;
+    *) continue ;;
+  esac
+  git merge-base --is-ancestor "${release}" "${tag}" 2>/dev/null || continue
+  distance=$(git rev-list --count "${release}..${tag}")
+  if [ -z "${prev}" ] || [ "${distance}" -lt "${prev_distance}" ]; then
+    prev="${release}"
+    prev_distance="${distance}"
+  fi
+done <<< "${releases}"
+
+if [ -n "${prev}" ]; then
   if git diff --quiet "${prev}" "${tag}" -- "${paths[@]}"; then
     echo "::error::Nothing under ${paths[*]} has changed since ${prev}. Delete this release, or release a commit that contains changes."
     exit 1
