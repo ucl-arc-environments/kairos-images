@@ -23,11 +23,6 @@
         "custom.k3s-minor-2",
       ],
     },
-    {
-      description: "Keep bundle updates out of image PRs, as check-pr-scope rejects PRs that change both",
-      matchFileNames: ["bundles/**"],
-      groupName: "bundle dependencies",
-    },
   ],
   customDatasources: {
     k3s: {
