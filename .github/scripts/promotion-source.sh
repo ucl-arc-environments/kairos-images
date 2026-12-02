@@ -1,23 +1,17 @@
 #!/usr/bin/env bash
-# Usage: promotion-source.sh [--optional] <tag>
+# Usage: promotion-source.sh <tag>
 #
 # Prints the published pre-release that a full release <tag> promotes: the
 # highest <tag>-* pre-release on the same commit. Its images are retagged rather
 # than rebuilt, so that the published images are the ones that were tested.
 # Prints nothing if <tag> is itself a pre-release, and fails if a full release
-# has no pre-release to promote, unless --optional is given, in which case it
-# prints nothing and the full release is built. Also fails if the pre-release's
-# publish run did not succeed, after waiting for it to finish.
+# has no pre-release to promote, or if the pre-release's publish run did not
+# succeed, after waiting for it to finish.
 set -euo pipefail
 
-optional=false
-if [ "$1" = "--optional" ]; then
-  optional=true
-  shift
-fi
 tag="$1"
 
-if [[ "${tag##*/}" == *-* ]]; then
+if [[ "${tag}" == *-* ]]; then
   exit 0
 fi
 
@@ -45,7 +39,7 @@ while read -r prerelease; do
   fi
 done < <(sort -V <<< "${prereleases}")
 
-if [ -z "${source}" ] && [ "${optional}" = "false" ]; then
+if [ -z "${source}" ]; then
   echo "::error::There is no published pre-release of ${tag} on the same commit. Release and test a pre-release (e.g. ${tag}-rc.1) first, then release ${tag} from the same commit." >&2
   exit 1
 fi

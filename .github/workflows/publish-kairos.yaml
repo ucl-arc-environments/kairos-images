@@ -1,7 +1,8 @@
 ---
 name: Publish Kairos images
 
-# Releases tagged images/vX.Y.Z build every distro in the matrix together.
+# Releases tagged X.Y.Z-rc.N build every distro in the matrix together, and
+# releases tagged X.Y.Z promote them.
 on:
   release:
     types:
@@ -12,12 +13,11 @@ env:
   REGISTRY: ghcr.io
 
 jobs:
-  release-scope:
-    if: startsWith(github.event.release.tag_name, 'images/v')
+  check-release:
     runs-on: ubuntu-latest
     permissions:
       actions: read # check the promoted pre-release's publish run
-      contents: write
+      contents: read
     outputs:
       source: ${{ steps.promotion.outputs.source }}
 
@@ -31,8 +31,8 @@ jobs:
           TAG: ${{ github.event.release.tag_name }}
           PRERELEASE: ${{ github.event.release.prerelease }}
         run: |-
-          if [[ ! "${TAG#images/}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-            echo "::error::Release tag '${TAG}' must be of the form images/vX.Y.Z[-prerelease]"
+          if [[ ! "${TAG}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Release tag '${TAG}' must be of the form X.Y.Z[-prerelease], so nothing was published. Delete this release."
             exit 1
           fi
           # pre-releases are promoted by releasing the tag without the suffix,
@@ -40,12 +40,10 @@ jobs:
           has_suffix=false
           if [[ "${TAG}" == *-* ]]; then has_suffix=true; fi
           if [ "${has_suffix}" != "${PRERELEASE}" ]; then
-            echo "::error::Release tag '${TAG}' must have a prerelease suffix only for pre-releases. To promote, release images/vX.Y.Z from the same commit."
+            echo "::error::Release tag '${TAG}' must have a prerelease suffix only for pre-releases. To promote, release X.Y.Z from the same commit."
             exit 1
           fi
 
-      # before the release notes are changed, so a release that fails here is
-      # left as it was
       - name: Find pre-release to promote
         id: promotion
         env:
@@ -56,16 +54,8 @@ jobs:
           echo "Promoting: ${source:-nothing, building}"
           echo "source=${source}" >> "$GITHUB_OUTPUT"
 
-      - name: Check for changes and update release notes
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.event.release.tag_name }}
-        run: |-
-          .github/scripts/release-scope.sh "${TAG}" 'images/v*' \
-            images/ .github/workflows/publish-kairos.yaml
-
   build-and-push-image:
-    needs: release-scope
+    needs: check-release
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -102,10 +92,9 @@ jobs:
           PRERELEASE: ${{ github.event.release.prerelease }}
           MATRIX_DISTRO: ${{ matrix.distro }}
           K3S_VERSION: ${{ matrix.k3s_version }}
-          SOURCE: ${{ needs.release-scope.outputs.source }}
+          SOURCE: ${{ needs.check-release.outputs.source }}
         run: |-
-          # images/v1.2.3 -> 1.2.3
-          version="${TAG#images/v}"
+          version="${TAG}"
 
           # strip numbers and letters from distro to get the name and major version
           distro=$(echo "${MATRIX_DISTRO}" | grep -oE '[a-zA-Z]+')
@@ -135,7 +124,7 @@ jobs:
 
           source_image=""
           if [ -n "${SOURCE}" ]; then
-            source_tag="${distro_major_version}-k3s${K3S_VERSION}-${SOURCE#images/v}"
+            source_tag="${distro_major_version}-k3s${K3S_VERSION}-${SOURCE}"
             source_image="${image_name}:${source_tag//+/-}"
             echo "Retagging ${source_image} as ${image_tag}"
           fi
@@ -151,7 +140,7 @@ jobs:
 
       # copy the tested pre-release image rather than rebuilding it
       - name: Retag pre-release image
-        if: ${{ !env.ACT && needs.release-scope.outputs.source != '' }}
+        if: ${{ !env.ACT && needs.check-release.outputs.source != '' }}
         env:
           SOURCE_IMAGE: ${{ steps.versions.outputs.source_image }}
           IMAGE_TAG: ${{ steps.versions.outputs.image_tag }}
@@ -160,13 +149,13 @@ jobs:
 
       - name: Extract tags and labels
         id: meta
-        if: ${{ !env.ACT && needs.release-scope.outputs.source == '' }}
+        if: ${{ !env.ACT && needs.check-release.outputs.source == '' }}
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
         with:
           images: ${{ steps.versions.outputs.image_name }}
 
       - name: Build and push image
-        if: ${{ !env.ACT && needs.release-scope.outputs.source == '' }}
+        if: ${{ !env.ACT && needs.check-release.outputs.source == '' }}
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: images/${{ steps.versions.outputs.distro }}
@@ -188,7 +177,7 @@ jobs:
           IMAGE_TAG: ${{ steps.versions.outputs.image_tag }}
           FLOATING_TAG: ${{ steps.versions.outputs.floating_tag }}
         run: |-
-          if [ "$(.github/scripts/is-latest-release.sh "${TAG}" 'images/v*')" != "true" ]; then
+          if [ "$(.github/scripts/is-latest-release.sh "${TAG}")" != "true" ]; then
             exit 0
           fi
           echo "Moving ${FLOATING_TAG} to ${IMAGE_TAG}"
