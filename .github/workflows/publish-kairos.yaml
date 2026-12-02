@@ -17,21 +17,49 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    outputs:
+      source: ${{ steps.promotion.outputs.source }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
 
-      - name: Check for changes and update release notes
+      - name: Check release tag
         env:
-          GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name }}
+          PRERELEASE: ${{ github.event.release.prerelease }}
         run: |-
           if [[ ! "${TAG#images/}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
             echo "::error::Release tag '${TAG}' must be of the form images/vX.Y.Z[-prerelease]"
             exit 1
           fi
+          # pre-releases are promoted by releasing the tag without the suffix,
+          # not by marking them as full releases
+          has_suffix=false
+          if [[ "${TAG}" == *-* ]]; then has_suffix=true; fi
+          if [ "${has_suffix}" != "${PRERELEASE}" ]; then
+            echo "::error::Release tag '${TAG}' must have a prerelease suffix only for pre-releases. To promote, release images/vX.Y.Z from the same commit."
+            exit 1
+          fi
+
+      # before the release notes are changed, so a release that fails here is
+      # left as it was
+      - name: Find pre-release to promote
+        id: promotion
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |-
+          source=$(.github/scripts/promotion-source.sh "${TAG}")
+          echo "Promoting: ${source:-nothing, building}"
+          echo "source=${source}" >> "$GITHUB_OUTPUT"
+
+      - name: Check for changes and update release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |-
           .github/scripts/release-scope.sh "${TAG}" 'images/v*' \
             images/ .github/workflows/publish-kairos.yaml
 
@@ -60,7 +88,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4
-        if: ${{ !env.ACT }}
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
@@ -73,6 +100,7 @@ jobs:
           PRERELEASE: ${{ github.event.release.prerelease }}
           MATRIX_DISTRO: ${{ matrix.distro }}
           K3S_VERSION: ${{ matrix.k3s_version }}
+          SOURCE: ${{ needs.release-scope.outputs.source }}
         run: |-
           # images/v1.2.3 -> 1.2.3
           version="${TAG#images/v}"
@@ -102,22 +130,44 @@ jobs:
             image_tags="${image_tags},${image_name}:${kairos_tag//+/-}"
           fi
 
+          source_image=""
+          if [ -n "${SOURCE}" ]; then
+            source_tag="${distro_major_version}-k3s${K3S_VERSION}-${SOURCE#images/v}"
+            source_image="${image_name}:${source_tag//+/-}"
+            echo "Retagging ${source_image} as ${image_tags}"
+          fi
+
           # shellcheck disable=SC2129
           echo "distro=${distro}" >> "$GITHUB_OUTPUT"
           echo "dockerfile=${dockerfile}" >> "$GITHUB_OUTPUT"
           echo "image_name=${image_name}" >> "$GITHUB_OUTPUT"
           echo "kairos_version=${version}-${MATRIX_DISTRO}" >> "$GITHUB_OUTPUT"
           echo "image_tags=${image_tags}" >> "$GITHUB_OUTPUT"
+          echo "source_image=${source_image}" >> "$GITHUB_OUTPUT"
+
+      # copy the tested pre-release image rather than rebuilding it
+      - name: Retag pre-release image
+        if: ${{ needs.release-scope.outputs.source != '' }}
+        env:
+          SOURCE_IMAGE: ${{ steps.versions.outputs.source_image }}
+          IMAGE_TAGS: ${{ steps.versions.outputs.image_tags }}
+        run: |-
+          args=()
+          IFS=, read -ra tags <<< "${IMAGE_TAGS}"
+          for tag in "${tags[@]}"; do
+            args+=(--tag "${tag}")
+          done
+          docker buildx imagetools create "${args[@]}" "${SOURCE_IMAGE}"
 
       - name: Extract tags and labels
         id: meta
-        if: ${{ !env.ACT }}
+        if: ${{ needs.release-scope.outputs.source == '' }}
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
         with:
           images: ${{ steps.versions.outputs.image_name }}
 
       - name: Build and push image
-        if: ${{ !env.ACT }}
+        if: ${{ needs.release-scope.outputs.source == '' }}
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: images/${{ steps.versions.outputs.distro }}
