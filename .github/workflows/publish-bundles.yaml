@@ -20,6 +20,7 @@ jobs:
     outputs:
       bundle: ${{ steps.bundle.outputs.bundle }}
       version: ${{ steps.bundle.outputs.version }}
+      source: ${{ steps.promotion.outputs.source }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -31,12 +32,22 @@ jobs:
         env:
           TAG: ${{ github.event.release.tag_name }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          PRERELEASE: ${{ github.event.release.prerelease }}
         run: |-
           # bundles/calico/v1.2.3 -> bundle=calico, version=1.2.3
           IFS=/ read -r _ bundle version extra <<< "${TAG}"
           if [ -z "${bundle}" ] || [ -n "${extra}" ] \
             || [[ ! "${version}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
             echo "::error::Release tag '${TAG}' must be of the form bundles/<bundle>/vX.Y.Z[-prerelease]"
+            exit 1
+          fi
+          # pre-releases are promoted by releasing the tag without the suffix,
+          # not by marking them as full releases
+          has_suffix=false
+          if [[ "${version}" == *-* ]]; then has_suffix=true; fi
+          if [ "${has_suffix}" != "${PRERELEASE}" ]; then
+            echo "::error::Release tag '${TAG}' must have a prerelease suffix only for pre-releases. \
+            To promote, release bundles/${bundle}/vX.Y.Z from the same commit."
             exit 1
           fi
           if [ ! -f "bundles/${bundle}/Dockerfile" ]; then
@@ -52,6 +63,18 @@ jobs:
           # shellcheck disable=SC2129
           echo "bundle=${bundle}" >> "$GITHUB_OUTPUT"
           echo "version=${version#v}" >> "$GITHUB_OUTPUT"
+
+      # bundles repackage versioned upstream releases, so a pre-release is
+      # retagged if there is one, but a full release can also be built directly
+      - name: Find pre-release to promote
+        id: promotion
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |-
+          source=$(.github/scripts/promotion-source.sh --optional "${TAG}")
+          echo "Promoting: ${source:-nothing, building}"
+          echo "source=${source}" >> "$GITHUB_OUTPUT"
 
       - name: Check for changes and update release notes
         env:
@@ -73,7 +96,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4
-        if: ${{ !env.ACT }}
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
@@ -81,7 +103,6 @@ jobs:
 
       - name: Extract tags and labels
         id: meta
-        if: ${{ !env.ACT }}
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
         with:
           images:
@@ -92,8 +113,24 @@ jobs:
             type=raw,value=${{ needs.release-scope.outputs.version }}
             type=raw,value=latest,enable=${{ !github.event.release.prerelease }}
 
+      # copy the tested pre-release bundle rather than rebuilding it
+      - name: Retag pre-release bundle
+        if: ${{ needs.release-scope.outputs.source != '' }}
+        env:
+          SOURCE_IMAGE:
+            ${{ env.REGISTRY }}/ucl-arc-environments/${{
+            needs.release-scope.outputs.bundle }}-bundle
+          SOURCE: ${{ needs.release-scope.outputs.source }}
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |-
+          args=()
+          while read -r tag; do
+            [ -n "${tag}" ] && args+=(--tag "${tag}")
+          done <<< "${TAGS}"
+          docker buildx imagetools create "${args[@]}" "${SOURCE_IMAGE}:${SOURCE##*/v}"
+
       - name: Build and push bundle
-        if: ${{ !env.ACT }}
+        if: ${{ needs.release-scope.outputs.source == '' }}
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: ./bundles/${{ needs.release-scope.outputs.bundle }}
