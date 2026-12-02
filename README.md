@@ -26,23 +26,36 @@ and fail the
 [`check-release-tag.yaml`](.github/workflows/check-release-tag.yaml) workflow.
 
 Versions must be [semver](https://semver.org/) with a leading `v`, optionally
-with a prerelease suffix (e.g. `images/v1.4.0-rc.1`). Marking the GitHub release
-as a pre-release controls which image tags are pushed (see below), and promoting
-a pre-release to a full release republishes it with the full set of tags.
+with a prerelease suffix (e.g. `images/v1.4.0-rc.1`). A tag with a prerelease
+suffix must be marked as a GitHub pre-release, and a tag without one must not;
+pre-releases only push the versioned image tag (see below).
+
+To promote a pre-release, create a full release for the tag without the suffix
+(e.g. `images/v1.4.0`) on the same commit. The images of the highest published
+pre-release of that version on that commit are retagged rather than rebuilt, so
+the published images are exactly the ones that were tested. Marking an existing
+pre-release as a full release fails and publishes nothing.
+
+Every image release must be a promoted pre-release: release and test
+`images/vX.Y.Z-rc.N` first, as a full image release with no pre-release on the
+same commit fails. Bundles repackage versioned upstream releases, so promotion
+is optional for them: a full bundle release with no pre-release is built.
 
 A change that affects several images or bundles (for example a `kairos-init`
 bump) only needs one PR: create a release for each affected tag from the same
 merge commit.
 
-Each release is checked against the previous full release in the same namespace
-(`images/v*` or `bundles/<bundle>/v*`). If nothing under the corresponding paths
-has changed (`images/` and `publish-kairos.yaml` for images, `bundles/<bundle>/`
-for a bundle), the workflow fails and nothing is published; delete the release
-and tag a commit with changes. Otherwise the commits touching those paths are
-written to a `Changes` section of the release notes, between
-`<!-- release-scope:... -->` markers. Text outside the markers is kept, except
-notes from GitHub's "Generate release notes" button, which list changes from the
-whole repository and are removed.
+Each release is checked against the previous published full release in the same
+namespace (`images/v*` or `bundles/<bundle>/v*`); pre-releases, drafts and tags
+left behind by deleted releases are ignored. If nothing under the corresponding
+paths has changed (`images/` and `publish-kairos.yaml` for images,
+`bundles/<bundle>/` for a bundle), including a second release of the same
+commit, the workflow fails and nothing is published; delete the release and tag
+a commit with changes. Otherwise the commits touching those paths are written to
+a `Changes` section of the release notes, between `<!-- release-scope:... -->`
+markers. Text outside the markers is kept, except notes from GitHub's "Generate
+release notes" button, which list changes from the whole repository and are
+removed.
 
 Pull requests may change images or bundles, but not both
 ([`check-pr-scope.yaml`](.github/workflows/check-pr-scope.yaml)).
@@ -71,8 +84,11 @@ The `VERSION` build argument is used by
 important for triggering upgrades using the
 [`kairos-operator`](https://github.com/kairos-io/kairos-operator) or
 [`system-upgrade-controller`](https://github.com/rancher/system-upgrade-controller).
-It is constructed from the release version and the distro (e.g.
-`1.4.0-almalinux10`).
+It is constructed from the pre-release version and the distro (e.g.
+`1.4.0-rc.1-almalinux10`), so that each pre-release can be upgraded to on a test
+cluster; the kairos-operator skips nodes whose version already matches. Full
+releases are retagged pre-release images, so they report the version of the
+pre-release they were promoted from.
 
 ## Bundles
 
