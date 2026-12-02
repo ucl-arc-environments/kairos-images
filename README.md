@@ -47,9 +47,11 @@ whole repository and are removed.
 Pull requests may change images or bundles, but not both
 ([`check-pr-scope.yaml`](.github/workflows/check-pr-scope.yaml)).
 
-New bundles need no workflow changes for publishing; add the bundle to the
-matrix in [`build-bundles.yaml`](.github/workflows/build-bundles.yaml) so it is
-built on pull requests.
+New bundles need no workflow changes: any directory under `bundles/` with a
+`Dockerfile` is built on pull requests by
+[`build-bundles.yaml`](.github/workflows/build-bundles.yaml), and can be
+released once it is on `main`. Bundles that have been removed from `main` cannot
+be released, even from an older commit.
 
 ## Kairosified Images
 
