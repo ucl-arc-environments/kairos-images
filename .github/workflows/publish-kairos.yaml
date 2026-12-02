@@ -1,6 +1,8 @@
 ---
 name: Publish Kairos images
 
+# Releases tagged X.Y.Z-rc.N build every distro in the matrix together, and
+# releases tagged X.Y.Z promote them.
 on:
   release:
     types:
@@ -11,7 +13,49 @@ env:
   REGISTRY: ghcr.io
 
 jobs:
+  check-release:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read # check the promoted pre-release's publish run
+      contents: read
+    outputs:
+      source: ${{ steps.promotion.outputs.source }}
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+
+      - name: Check release tag
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+          PRERELEASE: ${{ github.event.release.prerelease }}
+        run: |-
+          if [[ ! "${TAG}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Release tag '${TAG}' must be of the form X.Y.Z[-prerelease], so nothing was published. Delete this release."
+            exit 1
+          fi
+          # pre-releases are promoted by releasing the tag without the suffix,
+          # not by marking them as full releases
+          has_suffix=false
+          if [[ "${TAG}" == *-* ]]; then has_suffix=true; fi
+          if [ "${has_suffix}" != "${PRERELEASE}" ]; then
+            echo "::error::Release tag '${TAG}' must have a prerelease suffix only for pre-releases. To promote, release X.Y.Z from the same commit."
+            exit 1
+          fi
+
+      - name: Find pre-release to promote
+        id: promotion
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |-
+          source=$(.github/scripts/promotion-source.sh "${TAG}")
+          echo "Promoting: ${source:-nothing, building}"
+          echo "source=${source}" >> "$GITHUB_OUTPUT"
+
   build-and-push-image:
+    needs: check-release
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -35,6 +79,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4
+        if: ${{ !env.ACT }}
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
@@ -42,83 +87,100 @@ jobs:
 
       - name: Compute tags and versions
         id: versions
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+          PRERELEASE: ${{ github.event.release.prerelease }}
+          MATRIX_DISTRO: ${{ matrix.distro }}
+          K3S_VERSION: ${{ matrix.k3s_version }}
+          SOURCE: ${{ needs.check-release.outputs.source }}
         run: |-
+          version="${TAG}"
+
           # strip numbers and letters from distro to get the name and major version
-          distro=$(echo ${{matrix.distro}} | grep -oE '[a-zA-Z]+')
-          distro_major_version=$(echo ${{matrix.distro}} | grep -oE '[0-9]+')
+          distro=$(echo "${MATRIX_DISTRO}" | grep -oE '[a-zA-Z]+')
+          distro_major_version=$(echo "${MATRIX_DISTRO}" | grep -oE '[0-9]+')
+          dockerfile="images/${distro}/Dockerfile.${distro_major_version}"
+          if [ ! -f "${dockerfile}" ]; then
+            echo "::error::Dockerfile not found at ${dockerfile}"
+            exit 1
+          fi
+
+          image_name="${REGISTRY}/ucl-arc-environments/kairos-${distro}"
+          short_tag="${distro_major_version}-k3s${K3S_VERSION}-${version}"
+          image_tag="${image_name}:${short_tag//+/-}"
+
+          floating_tag=""
+          if [ "${PRERELEASE}" != "true" ]; then
+            # get the kairos-init version from the Dockerfile
+            kairos_init_version="$(grep "^FROM quay.io/kairos/kairos-init:" "${dockerfile}" \
+            | cut -d':' -f2 | awk -F '[@]' '{print $1}')"
+            if [ -z "${kairos_init_version}" ]; then
+              echo "::error::Could not parse the kairos-init version from ${dockerfile}"
+              exit 1
+            fi
+            kairos_tag="${distro_major_version}-standard-amd64-generic-${kairos_init_version}-k3s${K3S_VERSION}"
+            floating_tag="${image_name}:${kairos_tag//+/-}"
+          fi
+
+          source_image=""
+          if [ -n "${SOURCE}" ]; then
+            source_tag="${distro_major_version}-k3s${K3S_VERSION}-${SOURCE}"
+            source_image="${image_name}:${source_tag//+/-}"
+            echo "Retagging ${source_image} as ${image_tag}"
+          fi
+
+          # shellcheck disable=SC2129
           echo "distro=${distro}" >> "$GITHUB_OUTPUT"
-          echo "distro_major_version=${distro_major_version}" >> "$GITHUB_OUTPUT"
-
-          # derive the image name from the distro
-          image_name="${{ env.REGISTRY }}/ucl-arc-environments/kairos-${distro}"
+          echo "dockerfile=${dockerfile}" >> "$GITHUB_OUTPUT"
           echo "image_name=${image_name}" >> "$GITHUB_OUTPUT"
+          echo "kairos_version=${version}-${MATRIX_DISTRO}" >> "$GITHUB_OUTPUT"
+          echo "image_tag=${image_tag}" >> "$GITHUB_OUTPUT"
+          echo "floating_tag=${floating_tag}" >> "$GITHUB_OUTPUT"
+          echo "source_image=${source_image}" >> "$GITHUB_OUTPUT"
 
-          # compute an image tag based on the release tag
-          version_tag="${{ github.event.release.tag_name }}"
-          echo "kairos_version=${version_tag}-${{matrix.distro}}" >> "$GITHUB_OUTPUT"
-
-      - name: Compute tag and kairos version
-        id: prerelease-tag
-        if: ${{ github.event.release.prerelease }}
+      # copy the tested pre-release image rather than rebuilding it
+      - name: Retag pre-release image
+        if: ${{ !env.ACT && needs.check-release.outputs.source != '' }}
+        env:
+          SOURCE_IMAGE: ${{ steps.versions.outputs.source_image }}
+          IMAGE_TAG: ${{ steps.versions.outputs.image_tag }}
         run: |-
-          # shellcheck disable=SC2129
-          image_name="${{ steps.versions.outputs.image_name }}"
-          short_tag="${{ steps.versions.outputs.distro_major_version }}-k3s${{ matrix.k3s_version }}-${{ github.event.release.tag_name }}"
-          echo "image_tags=${image_name}:${short_tag//+/-}" >> "$GITHUB_OUTPUT"
-
-      - name: Compute tag and kairos version
-        id: release-tag
-        if: ${{ !github.event.release.prerelease }}
-        run: |-
-          # get the kairos-init version from the Dockerfile
-          distro="${{ steps.versions.outputs.distro }}"
-          distro_major_version="${{ steps.versions.outputs.distro_major_version }}"
-          kairos_init_version="$(grep "^FROM quay.io/kairos/kairos-init:" "images/${distro}/Dockerfile.${distro_major_version}" \
-          | cut -d':' -f2 | awk -F '[@]' '{print $1}')"
-
-          # compute the image tag based on the distro version, kairos-init and k3s versions
-          kairos_tag="${distro_major_version}-standard-amd64-generic-${kairos_init_version}-k3s${{ matrix.k3s_version }}"
-
-          image_name="${{ steps.versions.outputs.image_name }}"
-          short_tag="${{ steps.versions.outputs.distro_major_version }}-k3s${{ matrix.k3s_version }}-${{ github.event.release.tag_name }}"
-
-          # shellcheck disable=SC2129
-          echo "image_tags=${image_name}:${kairos_tag//+/-},${image_name}:${short_tag//+/-}" >> "$GITHUB_OUTPUT"
+          docker buildx imagetools create --tag "${IMAGE_TAG}" "${SOURCE_IMAGE}"
 
       - name: Extract tags and labels
         id: meta
+        if: ${{ !env.ACT && needs.check-release.outputs.source == '' }}
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
         with:
-          images:
-            ${{ env.REGISTRY }}/ucl-arc-environments/kairos-${{
-            steps.release-tag.outputs.distro }}
+          images: ${{ steps.versions.outputs.image_name }}
 
-      - name: Build and push prerelease image
-        if: ${{ github.event.release.prerelease }}
+      - name: Build and push image
+        if: ${{ !env.ACT && needs.check-release.outputs.source == '' }}
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: images/${{ steps.versions.outputs.distro }}
-          file:
-            images/${{ steps.versions.outputs.distro }}/Dockerfile.${{
-            steps.versions.outputs.distro_major_version }}
+          file: ${{ steps.versions.outputs.dockerfile }}
           push: true
-          tags: ${{ steps.prerelease-tag.outputs.image_tags }}
+          tags: ${{ steps.versions.outputs.image_tag }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
             "VERSION=${{ steps.versions.outputs.kairos_version }}"
             "KUBERNETES_VERSION=${{ matrix.k3s_version }}"
 
-      - name: Build and push release image
-        if: ${{ !github.event.release.prerelease }}
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
-        with:
-          context: images/${{ steps.versions.outputs.distro }}
-          file:
-            images/${{ steps.versions.outputs.distro }}/Dockerfile.${{
-            steps.versions.outputs.distro_major_version }}
-          push: true
-          tags: ${{ steps.release-tag.outputs.image_tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          build-args: |
-            "VERSION=${{ steps.versions.outputs.kairos_version }}"
-            "KUBERNETES_VERSION=${{ matrix.k3s_version }}"
+      # Checked last, just before the floating tag is pushed, so that a newer
+      # release published while this one was running isn't overwritten.
+      - name: Move floating tag
+        if: ${{ steps.versions.outputs.floating_tag != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+          IMAGE_TAG: ${{ steps.versions.outputs.image_tag }}
+          FLOATING_TAG: ${{ steps.versions.outputs.floating_tag }}
+        run: |-
+          if [ "$(.github/scripts/is-latest-release.sh "${TAG}")" != "true" ]; then
+            exit 0
+          fi
+          echo "Moving ${FLOATING_TAG} to ${IMAGE_TAG}"
+          if [ -z "${ACT:-}" ]; then
+            docker buildx imagetools create --tag "${FLOATING_TAG}" "${IMAGE_TAG}"
+          fi

@@ -1,24 +1,53 @@
 # kairos-images
 
 This repository contains Dockerfiles for building
-"[Kairosified](https://kairos.io/v3.5.2/docs/advanced/creating_custom_cloud_images/)"
-images for:
+"[Kairosified](https://kairos.io/docs/reference/kairos-factory/)" images for:
 
-- AlmaLinux 9
 - Almanlinux 10
-- [Hadron](https://kairos.io/hadron-docs/)
+- [Hadron Linux](https://kairos.io/hadron-docs/)
 
-Container files are also included for
-[bundle](https://kairos.io/docs/advanced/bundles/) images for day 2 operations
-in kairosified images.
+## Releasing
 
-## kairosified images
+Images are released by creating a
+[GitHub release](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository),
+which runs [`publish-kairos.yaml`](.github/workflows/publish-kairos.yaml) to
+publish every distro and k3s pair.
 
-The Docker tags for kairosified images are constructed as follows:
-`<almalinux-major-version>-standard-amd64-generic-<kairos-init-version>-k3s<k3s-version>`
+Release tags must be [semver](https://semver.org/) with no `v` prefix,
+optionally with a prerelease suffix (e.g. `1.4.0-rc.1`). A tag with a prerelease
+suffix must be marked as a GitHub pre-release, and a tag without one must not.
+Releases with any other tag fail and publish nothing.
 
-The repository release tag uses the release date in `YYYYMMDD` format, suffixed
-with a with a revision number (e.g. `20250911.1`).
+Every full release is a promoted pre-release:
+
+1. Release `X.Y.Z-rc.N` as a pre-release. This builds and pushes the images with
+   only the versioned tag (see below), ready to test.
+2. Once tested, create a full release `X.Y.Z` on the same commit. The images of
+   the highest published pre-release of that version on that commit are retagged
+   rather than rebuilt, so the published images are exactly the ones that were
+   tested.
+
+A full release fails, and publishes nothing, if there is no pre-release of that
+version on the same commit, or if the pre-release's own publish run did not
+succeed (if it is still running, the full release waits for it). Marking an
+existing pre-release as a full release also fails and publishes nothing.
+
+Floating tags (see below) only move for the highest published full release, so a
+backport release (e.g. `1.2.5` after `1.3.0`) only pushes its versioned tag.
+This is checked at the end of each run, just before the floating tag is pushed,
+so a release that is overtaken while it is publishing does not move it.
+
+## Kairosified Images
+
+Each release pushes the following tags to
+`ghcr.io/ucl-arc-environments/kairos-<distro>`:
+
+- `<distro-major-version>-k3s<k3s-version>-X.Y.Z` (always)
+- `<distro-major-version>-standard-amd64-generic-<kairos-init-version>-k3s<k3s-version>`
+  (the highest full release only; this tag moves to the latest release for that
+  combination)
+
+The `+` in k3s versions is replaced with `-` (e.g. `k3sv1.36.5-k3s1`).
 
 The `VERSION` build argument is used by
 [`kairos-init`](https://github.com/kairos-io/kairos-init) to populate the
@@ -26,44 +55,27 @@ The `VERSION` build argument is used by
 important for triggering upgrades using the
 [`kairos-operator`](https://github.com/kairos-io/kairos-operator) or
 [`system-upgrade-controller`](https://github.com/rancher/system-upgrade-controller).
-In this repository it is constructed when the
-[`release.yaml`](.github/workflows/release.yaml) workflow executes by combining
-the Almalinux major version and the Github release tag (e.g. `9.20250911.1`).
-
-## Bundles
-
-Included bundles:
-
-- [kairos-operator](./bundles/kairos-operator/): An image for installing the
-  [kairos-operator](https://github.com/kairos-io/kairos-operator)
-
-Bundles in this repo can be used as follows:
-
-```yaml
-bundles:
-  - targets:
-      - run://ghcr.io/ucl-arc-environments/<bundle-name>-bundle:<image-tag>
-```
+It is constructed from the pre-release version and the distro (e.g.
+`1.4.0-rc.1-almalinux10`), so that each pre-release can be upgraded to on a test
+cluster; the kairos-operator skips nodes whose version already matches. Full
+releases are retagged pre-release images, so they report the version of the
+pre-release they were promoted from.
 
 To use when deploying a kairosified image:
 
 ```yaml
 #cloud-config
 install:
-  device: "auto"
+  device: auto
   auto: true
   reboot: true
-  image: "ghcr.io/ucl-arc-environments/kairos-almalinux:10-standard-amd64-generic-v0.7.1-k3sv1.35.1-k3s1"
+  image: ghcr.io/ucl-arc-environments/kairos-almalinux:10-standard-amd64-generic-v0.7.1-k3sv1.35.1-k3s1
 
 users:
-  - name: "kairos"
-    passwd: "kairos"
+  - name: kairos
+    passwd: kairos
     ssh_authorized_keys:
       - ...
-
-bundles:
-  - targets:
-      - run://ghcr.io/ucl-arc-environments/kairos-operator-bundle:0.0.1
 
 k3s:
   enabled: true
