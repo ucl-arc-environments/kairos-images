@@ -22,6 +22,6 @@ jobs:
   linting:
     runs-on: ubuntu-latest
     steps:
-      - uses: ucl-arc-environments/.github/actions/linting@69f360853167d91b6c884cf82c2312ebef75079d # v0.17.0
+      - uses: ucl-arc-environments/.github/actions/linting@d8bad51fa79051a6c9c2cf9bd757d3e0c2281933 # v0.18.0
         with:
           pre-commit-config: ./.pre-commit-config.yaml
